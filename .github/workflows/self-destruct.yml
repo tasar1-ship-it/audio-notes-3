@@ -1,0 +1,32 @@
+# Takes the briefing off the website once its self-destruct time has passed.
+# Runs on GitHub's servers every 10 minutes, so the Mac does not need to be on. GitHub may start a
+# scheduled run late (often 5 to 30 minutes), and the website's cache can serve the old file for up
+# to 10 more minutes, so the server copy goes within roughly 20 to 45 minutes of the expiry time.
+# The player itself stops and deletes at the exact time.
+# The file stays in the git history (still encrypted); see the handover for removing it there too.
+name: Self-destruct
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+permissions:
+  contents: write
+  pages: write
+concurrency: self-destruct
+jobs:
+  delete-expired:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Delete the briefing if it has expired
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if node tools/expired.mjs briefing.enc; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git rm -q briefing.enc
+            git commit -q -m "Self-destruct: briefing expired, file removed"
+            git push
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/pages/builds" || echo "Pages rebuild request failed; the push normally starts one anyway."
+          fi

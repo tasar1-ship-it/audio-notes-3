@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex, nofollow">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Briefing">
+<meta name="theme-color" content="#0f2233">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<title>World 2.0</title>
+<style>
+  :root { --bg:#0f2233; --card:#17324a; --ink:#f3f6f9; --dim:#9fb3c6; --accent:#ffb547; }
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+         font:17px/1.4 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Helvetica, sans-serif;
+         padding: max(20px, env(safe-area-inset-top)) 18px max(24px, env(safe-area-inset-bottom)); }
+  .wrap { max-width:520px; margin:0 auto; }
+  h1 { font-size:24px; margin:4px 0 2px; }
+  .sub { color:var(--dim); margin:0 0 22px; font-size:15px; }
+  .time { display:flex; justify-content:space-between; color:var(--dim); font-variant-numeric:tabular-nums; font-size:15px; }
+  input[type=range] { width:100%; margin:8px 0 4px; accent-color:var(--accent); height:28px; }
+  .controls { display:grid; grid-template-columns:1fr 1.3fr 1fr; gap:12px; margin:18px 0 14px; }
+  button { font:inherit; color:var(--ink); background:var(--card); border:0; border-radius:20px; cursor:pointer; }
+  button:active { transform:scale(.97); }
+  .ctl { height:110px; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; }
+  .ctl b { font-size:34px; line-height:1; }
+  .ctl span { font-size:14px; color:var(--dim); }
+  .play { background:var(--accent); color:#1b1b1b; }
+  .play b { font-size:44px; }
+  .play span { color:#3a2a00; }
+  .speed { width:100%; height:56px; font-size:17px; margin-bottom:22px; }
+  h2 { font-size:15px; color:var(--dim); text-transform:uppercase; letter-spacing:.06em; margin:0 0 10px; }
+  .parts { display:grid; grid-template-columns:1fr 1fr; gap:10px; }
+  .part { min-height:58px; text-align:left; padding:8px 14px; font-size:16px; border-radius:14px; }
+  .part.on { outline:3px solid var(--accent); }
+  .note { color:var(--dim); font-size:13px; margin-top:22px; }
+  #lock label { display:block; color:var(--dim); font-size:15px; margin-bottom:8px; }
+  #pw { width:100%; height:56px; font-size:20px; padding:0 14px; border-radius:14px; border:0; background:var(--card); color:var(--ink); }
+  .unlock { width:100%; height:64px; margin-top:12px; font-size:19px; background:var(--accent); color:#1b1b1b; font-weight:600; }
+  .msg { min-height:1.4em; color:var(--dim); margin-top:12px; }
+  .msg.err { color:#ff8a80; }
+  #gone { background:var(--card); border-radius:20px; padding:22px 18px; font-size:18px; }
+  #gone b { display:block; font-size:21px; margin-bottom:6px; }
+  #gone .forget { display:block; margin-top:14px; font-size:15px; }
+  .forget { background:none; color:var(--dim); font-size:13px; text-decoration:underline; padding:8px 0; margin-top:6px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>World 2.0</h1>
+  <p class="sub">About 2 minutes.</p>
+  <p id="exp" class="sub" hidden></p>
+
+  <div id="gone" hidden><b>This briefing has been deleted.</b>It expired at the time set for it and can no longer be played on this phone.
+    <button id="again" class="forget">Check whether it has been put back</button></div>
+
+  <div id="lock">
+    <label for="pw">Password</label>
+    <input id="pw" type="password" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false">
+    <button id="unlock" class="unlock">Unlock</button>
+    <p id="msg" class="msg"></p>
+  </div>
+
+  <div id="player" hidden>
+  <audio id="a" preload="metadata" playsinline></audio>
+
+  <input id="seek" type="range" min="0" max="1182" step="0.1" value="0" aria-label="Position">
+  <div class="time"><span id="cur">0:00</span><span id="dur">19:42</span></div>
+
+  <div class="controls">
+    <button class="ctl" id="back" aria-label="Back 10 seconds"><b>&#8634;</b><span>Back 10 s</span></button>
+    <button class="ctl play" id="play" aria-label="Play"><b id="pi">&#9654;</b><span id="pl">Play</span></button>
+    <button class="ctl" id="fwd" aria-label="Forward 10 seconds"><b>&#8635;</b><span>Forward 10 s</span></button>
+  </div>
+
+  <button class="speed" id="speed">Speed: 1x</button>
+
+  <h2>Jump to a part</h2>
+  <div class="parts" id="parts"></div>
+
+  </div>
+</div>
+
+<script>
+const PARTS = [
+  ["Die nächste Generation KI", 0],
+  ["Ende des Jahrzehnts", 69.8]
+];
+const SKIP = 10, SPEEDS = [1, 1.25, 1.5];
+const AUDIO = "briefing.enc", ITER = 310000;  // ITER must match tools/encrypt.mjs
+// Saved password and position are stored per briefing: the key names come from the file's random salt,
+// so a new briefing at the same address never reuses the old position or password.
+let fileId = null, KEY = null, PWKEY = null, buf = null, EXP = 0, HDR = 4;
+
+// Self-destruct. A "BRF2" file carries its expiry time in the header (protected by the encryption, so it
+// cannot be changed). From that moment the page stops the audio, drops the decrypted copy and deletes the
+// saved password and position. The clock is the server's (Date header), so a phone clock set back does
+// not help. The last briefing seen at this address is remembered, so a deleted file (404) or an expiry
+// while offline also clears it.
+const REC = "brf-cur-" + location.pathname;
+let skew = 0, gone = false;
+const now = () => Date.now() + skew;
+function wipe(id) {
+  if (id) { localStorage.removeItem("brf-pw-" + id); localStorage.removeItem("brf-pos-" + id); }
+  localStorage.removeItem(REC);
+}
+function showGone() {
+  gone = true;
+  document.getElementById("lock").hidden = true;
+  document.getElementById("player").hidden = true;
+  document.getElementById("exp").hidden = true;
+  document.getElementById("gone").hidden = false;
+}
+function expire() {
+  if (gone) return;
+  try { a.pause(); } catch (e) {}
+  if (a.src) { URL.revokeObjectURL(a.src); a.removeAttribute("src"); a.load(); }
+  buf = null; resumed = false;
+  wipe(fileId);
+  if ("mediaSession" in navigator) {
+    navigator.mediaSession.metadata = null;
+    ["play", "pause", "seekbackward", "seekforward", "seekto"].forEach(k => { try { navigator.mediaSession.setActionHandler(k, null); } catch (e) {} });
+  }
+  showGone();
+}
+// Bring back: the sender can move the delete time later by publishing the same briefing again with
+// "encrypt.mjs --keep-id" (same ID, later time). So when the time is reached, the page first asks the
+// server once whether this same briefing now has a later time; only if not does it delete.
+const hex = b => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+function showExp() {
+  const e = document.getElementById("exp");
+  e.textContent = "Deletes itself on " + new Date(EXP).toLocaleString("en-GB",
+    { weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) + ".";
+  e.hidden = !EXP;
+}
+async function extended() {
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 15000);
+  try {
+    const res = await fetch(AUDIO, { cache: "no-cache", headers: { Range: "bytes=0-19" }, signal: ctl.signal });
+    const d = Date.parse(res.headers.get("Date") || "");
+    if (Number.isFinite(d)) skew = Math.max(0, d - Date.now());
+    if (!res.ok) return false;
+    const b = new Uint8Array(await res.arrayBuffer()).slice(0, 20);
+    if (b.length < 20 || new TextDecoder().decode(b.slice(0, 4)) !== "BRF2") return false;
+    const exp = Number(new DataView(b.buffer).getBigUint64(4));
+    if (hex(b.slice(12, 20)) !== fileId || !(exp > now())) return false;
+    EXP = exp; rec = { id: fileId, exp }; localStorage.setItem(REC, JSON.stringify(rec)); showExp();
+    return true;
+  } catch (e) { return false; } finally { clearTimeout(timer); }
+}
+let checking = false;
+async function check() {
+  if (gone || !EXP || now() < EXP || checking) return;
+  checking = true;
+  try { if (!(await extended())) expire(); } finally { checking = false; }
+}
+let rec = null;
+try { rec = JSON.parse(localStorage.getItem(REC)); } catch (e) {}
+// Past its time while the page was closed: delete only once the server confirms (or cannot be reached),
+// so a briefing whose time was moved later keeps its saved password and position.
+const recExpired = !!(rec && rec.exp && Date.now() >= rec.exp);
+["briefing-test-pos", "briefing-test-pw"].forEach(k => localStorage.removeItem(k));  // keys of earlier versions
+
+// Unlock in two stages. Stage 1 downloads the encrypted file; a network problem keeps the saved
+// password and offers a retry. Stage 2 decrypts; only a failed decryption counts as a wrong password.
+const msg = document.getElementById("msg"), pw = document.getElementById("pw");
+function say(t, err) { msg.textContent = t; msg.className = "msg" + (err ? " err" : ""); }
+async function download() {
+  if (gone) return false;
+  if (buf) { await check(); return !gone; }
+  try {
+    const res = await fetch(AUDIO, { cache: "no-cache" });
+    const d = Date.parse(res.headers.get("Date") || "");
+    if (Number.isFinite(d)) skew = Math.max(0, d - Date.now());  // only ever later: a phone clock set back is overridden
+    if (res.status === 404) { wipe(rec && rec.id); showGone(); return false; }  // the file was taken off the server
+    if (!res.ok) throw new Error("http " + res.status);
+    const b = new Uint8Array(await res.arrayBuffer());
+    const magic = new TextDecoder().decode(b.slice(0, 4));
+    if (magic === "BRF1") { HDR = 4; EXP = 0; }
+    else if (magic === "BRF2") { HDR = 12; EXP = Number(new DataView(b.buffer, b.byteOffset).getBigUint64(4)); }
+    else throw new Error("format");
+    fileId = hex(b.slice(HDR, HDR + 8));
+    KEY = "brf-pos-" + fileId; PWKEY = "brf-pw-" + fileId;
+    if (rec && rec.id !== fileId) wipe(rec.id);  // a new briefing replaced the old one at this address
+    if (EXP && now() >= EXP) { expire(); return false; }
+    rec = { id: fileId, exp: EXP };
+    localStorage.setItem(REC, JSON.stringify(rec));
+    showExp();
+    buf = b;
+    return true;
+  } catch (e) {
+    if (recExpired) { wipe(rec.id); showGone(); return false; }
+    say("The briefing could not be loaded. Check the connection, then tap the button above to try again.", true);
+    return false;
+  }
+}
+async function unlock(password, quiet) {
+  say("Loading the briefing…");
+  if (!(await download())) { if (password) pw.value = password; return; }
+  if (!password) password = localStorage.getItem(PWKEY);  // retry after a failed load: use the saved one
+  if (!password) { say(""); return; }
+  say("Unlocking…");
+  try {
+    const salt = buf.slice(HDR, HDR + 16), iv = buf.slice(HDR + 16, HDR + 28), ct = buf.slice(HDR + 28);
+    const gcm = HDR === 12 ? { name: "AES-GCM", iv, additionalData: buf.slice(0, 12) } : { name: "AES-GCM", iv };
+    const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(password), "PBKDF2", false, ["deriveKey"]);
+    const key = await crypto.subtle.deriveKey({ name: "PBKDF2", salt, iterations: ITER, hash: "SHA-256" },
+      base, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    const plain = await crypto.subtle.decrypt(gcm, key, ct);
+    await check(); if (gone) return;
+    a.src = URL.createObjectURL(new Blob([plain], { type: "audio/mp4" }));
+    localStorage.setItem(PWKEY, password);
+    document.getElementById("lock").hidden = true;
+    document.getElementById("player").hidden = false;
+  } catch (e) {
+    localStorage.removeItem(PWKEY);
+    say(quiet ? "" : "Wrong password. Please check it and try again.", !quiet);
+  }
+}
+let busy = false;
+document.getElementById("unlock").onclick = async () => {
+  if (busy) return; busy = true;
+  try { const p = pw.value.trim(); await unlock(p, false); } finally { busy = false; }
+};
+pw.addEventListener("keydown", e => { if (e.key === "Enter") document.getElementById("unlock").click(); });
+document.getElementById("again").onclick = () => location.reload();
+const a = document.getElementById("a"), seek = document.getElementById("seek");
+const fmt = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); };
+
+const partsEl = document.getElementById("parts");
+PARTS.forEach(([name, t], i) => {
+  const b = document.createElement("button");
+  b.className = "part"; b.textContent = name; b.dataset.i = i;
+  b.onclick = () => seekTo(t, true);
+  partsEl.appendChild(b);
+});
+
+// iOS can drop a seek made before the audio's metadata has loaded, so wait for it first.
+let pendingSeek = null, skipResume = false;
+function seekTo(t, andPlay) {
+  if (a.readyState >= 1) { a.currentTime = t; }
+  else { pendingSeek = t; a.load(); }
+  if (andPlay && a.paused) a.play();
+}
+a.addEventListener("loadedmetadata", () => {
+  if (pendingSeek !== null) { a.currentTime = pendingSeek; pendingSeek = null; skipResume = true; }
+});
+function jump(d) { seekTo(Math.min(Math.max(0, a.currentTime + d), a.duration || 1e9), false); }
+document.getElementById("back").onclick = () => jump(-SKIP);
+document.getElementById("fwd").onclick = () => jump(SKIP);
+document.getElementById("play").onclick = () => a.paused ? a.play() : a.pause();
+
+let sp = 0;
+document.getElementById("speed").onclick = e => {
+  sp = (sp + 1) % SPEEDS.length; a.playbackRate = SPEEDS[sp];
+  e.currentTarget.textContent = "Speed: " + SPEEDS[sp] + "x";
+};
+
+let dragging = false;
+seek.addEventListener("input", () => { dragging = true; document.getElementById("cur").textContent = fmt(seek.value); });
+seek.addEventListener("change", () => { a.currentTime = +seek.value; dragging = false; });
+
+function paint() {
+  if (!dragging) seek.value = a.currentTime;
+  document.getElementById("cur").textContent = fmt(a.currentTime);
+  let on = 0; PARTS.forEach(([, t], i) => { if (a.currentTime >= t - 0.05) on = i; });
+  partsEl.querySelectorAll(".part").forEach((b, i) => b.classList.toggle("on", i === on));
+}
+// Save the position only after the saved one has been applied, so loading never overwrites it with 0.
+let resumed = false;
+a.addEventListener("emptied", () => { resumed = false; });
+a.addEventListener("timeupdate", () => { paint(); if (resumed) localStorage.setItem(KEY, a.currentTime.toFixed(1)); });
+a.addEventListener("loadedmetadata", () => {
+  seek.max = a.duration; document.getElementById("dur").textContent = fmt(a.duration);
+  const saved = +localStorage.getItem(KEY);
+  if (!skipResume && saved > 2 && saved < a.duration - 2) a.currentTime = saved;
+  resumed = true;
+  paint();
+});
+a.addEventListener("ended", () => localStorage.removeItem(KEY));
+const setBtn = () => {
+  document.getElementById("pi").innerHTML = a.paused ? "&#9654;" : "&#10074;&#10074;";
+  document.getElementById("pl").textContent = a.paused ? "Play" : "Pause";
+};
+a.addEventListener("play", setBtn); a.addEventListener("pause", setBtn);
+
+// Expiry checks: every few seconds, on every position update while playing, on Play, and when the
+// page comes back from the background (timers sleep while the phone is locked).
+setInterval(check, 5000);
+a.addEventListener("timeupdate", check);
+a.addEventListener("play", check);
+document.addEventListener("visibilitychange", check);
+window.addEventListener("pageshow", check);
+
+if ("mediaSession" in navigator) {
+  navigator.mediaSession.metadata = new MediaMetadata({
+    title: "World 2.0", artist: "World 2.0",
+    artwork: [{ src: "icon.png", sizes: "512x512", type: "image/png" }]
+  });
+  const ms = navigator.mediaSession, set = (k, f) => { try { ms.setActionHandler(k, f); } catch (e) {} };
+  set("play", () => a.play());
+  set("pause", () => a.pause());
+  set("seekbackward", d => jump(-SKIP));
+  set("seekforward", d => jump(SKIP));
+  set("seekto", d => { a.currentTime = d.seekTime; });
+}
+
+// Key in the link: "...#k=<key>" opens without typing. The part after # never reaches the server.
+// After a successful unlock the key is kept on this phone like a typed password, and taken out of the
+// address bar so it is not copied along by accident. Without it, the page asks for the password as before.
+const LINKKEY = (() => { const m = location.hash.match(/^#k=(.+)$/); try { return m ? decodeURIComponent(m[1]).trim() : ""; } catch (e) { return ""; } })();
+// A tap on the link while the page is already open in that tab changes only the # part and does not
+// reload the page; Safari can also bring back an old copy of the page from its back-forward cache.
+// In both cases start again, so the key is read and the saved one is used.
+window.addEventListener("hashchange", () => { if (/^#k=/.test(location.hash)) location.reload(); });
+window.addEventListener("pageshow", e => { if (e.persisted && !gone && document.getElementById("player").hidden) location.reload(); });
+// When the key is already known (in the link or kept on this phone), show no password field: only an
+// Open button, which retries with the known key.
+const pwLabel = document.querySelector('#lock label'), unlockBtn = document.getElementById("unlock");
+function showPw(on) {
+  pw.style.display = pwLabel.style.display = on ? "" : "none";
+  unlockBtn.textContent = on ? "Unlock" : "Open";
+}
+const hasSaved = !!(rec && rec.id && localStorage.getItem("brf-pw-" + rec.id));
+if (LINKKEY || hasSaved) showPw(false);
+// Typed once: the password is kept on this phone, so later visits open straight to the player.
+(async () => {
+  busy = true;
+  try {
+    say("Loading the briefing…");
+    let ok = await download();
+    // A first load can fail while Safari wakes up or the signal is weak: try again by itself.
+    for (let i = 0; !ok && !gone && (LINKKEY || hasSaved) && i < 3; i++) {
+      await new Promise(r => setTimeout(r, 2000)); ok = await download();
+    }
+    if (!ok) { if (LINKKEY) pw.value = LINKKEY; return; }
+    const saved = localStorage.getItem(PWKEY);
+    if (LINKKEY && LINKKEY !== saved) {
+      await unlock(LINKKEY, true);
+      if (document.getElementById("player").hidden) {
+        if (saved) await unlock(saved, true);
+        else say("This link does not open the briefing. Please ask for the link again.", true);
+      }
+    } else if (saved) await unlock(saved, true); else say("");
+    if (LINKKEY && !document.getElementById("player").hidden) history.replaceState(null, "", location.pathname + location.search);
+    if (!gone && document.getElementById("player").hidden) showPw(true);  // no working key: ask for the password
+  } finally { busy = false; }
+})();
+</script>
+</body>
+</html>
